@@ -65,8 +65,14 @@ class Uniform(BaseEnvironment):
             "decay" (default), use the number of completed episodes. If "auto",
             use the number of timesteps where the average agent reward was positive.
         planner_reward_type (str): The type of reward used for the planner. Options
-            are "coin_eq_times_productivity" (default),
-            "inv_income_weighted_coin_endowment", and "inv_income_weighted_utility".
+            include the legacy objectives "coin_eq_times_productivity" (default),
+            "inv_income_weighted_coin_endowment", and
+            "inv_income_weighted_utility", plus the AC objectives
+            "sum", "nash", "jam", "jam_epsilon", and "jam_softmin".
+        planner_utility_source (str): Which per-agent values to feed to the AC
+            planner objectives. "coin_endowment" (default) uses agent coin
+            endowments; "utility" uses the worker utility values already computed
+            for this scenario.
         mixing_weight_gini_vs_coin (float): Degree to which equality is ignored w/
             "coin_eq_times_productivity". Default is 0, which weights equality and
             productivity equally. If set to 1, only productivity is rewarded.
@@ -101,6 +107,7 @@ class Uniform(BaseEnvironment):
         energy_warmup_constant=0,
         energy_warmup_method="decay",
         planner_reward_type="coin_eq_times_productivity",
+        planner_utility_source="coin_endowment",
         mixing_weight_gini_vs_coin=0.0,
         **base_env_kwargs
     ):
@@ -203,6 +210,8 @@ class Uniform(BaseEnvironment):
 
         # Which social welfare function to use
         self.planner_reward_type = str(planner_reward_type).lower()
+        self.planner_utility_source = str(planner_utility_source).lower()
+        assert self.planner_utility_source in ["coin_endowment", "utility"]
 
         # How much to weight equality if using SWF=eq*prod:
         # 0 -> SWF=eq*prod
@@ -252,38 +261,25 @@ class Uniform(BaseEnvironment):
                 isoelastic_eta=self.isoelastic_eta,
                 labor_coefficient=self.energy_weight * self.energy_cost,
             )
-        # (for the planner)
-        if self.planner_reward_type == "coin_eq_times_productivity":
-            curr_optimization_metric[
-                self.world.planner.idx
-            ] = rewards.coin_eq_times_productivity(
-                coin_endowments=np.array(
-                    [agent.total_endowment("Coin") for agent in self.world.agents]
-                ),
-                equality_weight=1 - self.mixing_weight_gini_vs_coin,
+        coin_endowments = np.array(
+            [agent.total_endowment("Coin") for agent in self.world.agents]
+        )
+        worker_utilities = np.array(
+            [curr_optimization_metric[agent.idx] for agent in self.world.agents]
+        )
+        planner_inputs = (
+            coin_endowments
+            if self.planner_utility_source == "coin_endowment"
+            else worker_utilities
+        )
+        curr_optimization_metric[self.world.planner.idx] = (
+            rewards.compute_planner_social_welfare(
+                planner_reward_type=self.planner_reward_type,
+                coin_endowments=coin_endowments,
+                utilities=planner_inputs,
+                mixing_weight_gini_vs_coin=self.mixing_weight_gini_vs_coin,
             )
-        elif self.planner_reward_type == "inv_income_weighted_coin_endowments":
-            curr_optimization_metric[
-                self.world.planner.idx
-            ] = rewards.inv_income_weighted_coin_endowments(
-                coin_endowments=np.array(
-                    [agent.total_endowment("Coin") for agent in self.world.agents]
-                )
-            )
-        elif self.planner_reward_type == "inv_income_weighted_utility":
-            curr_optimization_metric[
-                self.world.planner.idx
-            ] = rewards.inv_income_weighted_utility(
-                coin_endowments=np.array(
-                    [agent.total_endowment("Coin") for agent in self.world.agents]
-                ),
-                utilities=np.array(
-                    [curr_optimization_metric[agent.idx] for agent in self.world.agents]
-                ),
-            )
-        else:
-            print("No valid planner reward selected!")
-            raise NotImplementedError
+        )
         return curr_optimization_metric
 
     def make_source_prob_maps(self):
@@ -679,6 +675,15 @@ class Uniform(BaseEnvironment):
             "social_welfare/inv_income_weighted_utility"
         ] = rewards.inv_income_weighted_utility(
             coin_endowments=coin_endowments, utilities=utilities
+        )
+        metrics["social_welfare/sum"] = rewards.ac_sum_welfare(coin_endowments)
+        metrics["social_welfare/nash"] = rewards.ac_nash_welfare(coin_endowments)
+        metrics["social_welfare/jam"] = rewards.ac_jam_welfare(coin_endowments)
+        metrics["social_welfare/jam_epsilon"] = rewards.ac_jam_epsilon_welfare(
+            coin_endowments
+        )
+        metrics["social_welfare/jam_softmin"] = rewards.ac_jam_softmin_welfare(
+            coin_endowments
         )
 
         for agent in self.all_agents:

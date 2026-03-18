@@ -41,6 +41,11 @@ class OneStepEconomy(BaseEnvironment):
         labor_cost (float): The coefficient used to weight the cost of labor.
         planner_reward_type (str): The type of social welfare function (SWF) used to
             compute the planner's reward. Defaults to "inv_income_weighted_utility".
+            Also supports AC objectives: "sum", "nash", "jam",
+            "jam_epsilon", and "jam_softmin".
+        planner_utility_source (str): Which per-agent values to feed to the AC
+            planner objectives. "coin_endowment" (default) uses agent coin
+            endowments; "utility" uses the worker utility values.
         mixing_weight_gini_vs_coin (float): Must be between 0 and 1 (inclusive).
             Controls the weighting of equality and productivity when using SWF
             "coin_eq_times_productivity", where a value of 0 (default) yields equal
@@ -59,6 +64,7 @@ class OneStepEconomy(BaseEnvironment):
         labor_exponent=2.0,
         labor_cost=1.0,
         planner_reward_type="inv_income_weighted_utility",
+        planner_utility_source="coin_endowment",
         mixing_weight_gini_vs_coin=0,
         **base_env_kwargs
     ):
@@ -71,6 +77,8 @@ class OneStepEconomy(BaseEnvironment):
         self.isoelastic_eta = isoelastic_eta
         self.labor_exponent = labor_exponent
         self.planner_reward_type = planner_reward_type
+        self.planner_utility_source = str(planner_utility_source).lower()
+        assert self.planner_utility_source in ["coin_endowment", "utility"]
         self.mixing_weight_gini_vs_coin = mixing_weight_gini_vs_coin
         self.planner_starting_coin = 0
 
@@ -241,6 +249,15 @@ class OneStepEconomy(BaseEnvironment):
         ] = rewards.inv_income_weighted_utility(
             coin_endowments=pretax_incomes, utilities=utilities  # coin_endowments,
         )
+        metrics["social_welfare/sum"] = rewards.ac_sum_welfare(coin_endowments)
+        metrics["social_welfare/nash"] = rewards.ac_nash_welfare(coin_endowments)
+        metrics["social_welfare/jam"] = rewards.ac_jam_welfare(coin_endowments)
+        metrics["social_welfare/jam_epsilon"] = rewards.ac_jam_epsilon_welfare(
+            coin_endowments
+        )
+        metrics["social_welfare/jam_softmin"] = rewards.ac_jam_softmin_welfare(
+            coin_endowments
+        )
 
         # Log average endowments, endogenous, and utility for agents
         agent_endows = {}
@@ -313,24 +330,20 @@ class OneStepEconomy(BaseEnvironment):
                     labor_exponent=labor_exponent,
                     labor_coefficient=labor_coefficient,
                 )
-        # Optimization metric for the planner:
-        if self.planner_reward_type == "coin_eq_times_productivity":
-            curr_optimization_metric[
-                self.world.planner.idx
-            ] = rewards.coin_eq_times_productivity(
-                coin_endowments=coin_endowments,
-                equality_weight=1 - self.mixing_weight_gini_vs_coin,
+        worker_utilities = np.array(
+            [curr_optimization_metric[agent.idx] for agent in agents]
+        )
+        planner_inputs = (
+            coin_endowments
+            if self.planner_utility_source == "coin_endowment"
+            else worker_utilities
+        )
+        curr_optimization_metric[self.world.planner.idx] = (
+            rewards.compute_planner_social_welfare(
+                planner_reward_type=self.planner_reward_type,
+                coin_endowments=pretax_incomes,
+                utilities=planner_inputs,
+                mixing_weight_gini_vs_coin=self.mixing_weight_gini_vs_coin,
             )
-        elif self.planner_reward_type == "inv_income_weighted_utility":
-            curr_optimization_metric[
-                self.world.planner.idx
-            ] = rewards.inv_income_weighted_utility(
-                coin_endowments=pretax_incomes,  # coin_endowments,
-                utilities=np.array(
-                    [curr_optimization_metric[agent.idx] for agent in agents]
-                ),
-            )
-        else:
-            print("No valid planner reward selected!")
-            raise NotImplementedError
+        )
         return curr_optimization_metric
